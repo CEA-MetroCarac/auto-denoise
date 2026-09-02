@@ -175,7 +175,7 @@ class LearnableParsevalFilterBank(ConvolutionalDecompositionBase):
         device = str(device)
         return CustomFilterDecomposition(self.get_kernels().clone().to(device), device)
 
-    # ── Analysis and synthesis ────────────────────────────────────────────────
+    # Analysis and synthesis
     def reconstruct(self, x: pt.Tensor) -> pt.Tensor:
         """Reconstruct the input tensor using the current kernels.
 
@@ -195,7 +195,7 @@ class LearnableParsevalFilterBank(ConvolutionalDecompositionBase):
         """
         return self.synthesize(self.analyze(x))
 
-    # ── Spectral flatness penalty (condition B) ───────────────────────────────
+    # Spectral flatness penalty (condition B)
     def get_fourier_filter_power_spectrum(self) -> pt.Tensor:
         """Return the Fourier power spectrum of the filters.
 
@@ -270,7 +270,7 @@ class LearnableParsevalFilterBank(ConvolutionalDecompositionBase):
         slices = tuple([slice(0, 1)] * 2 + [slice(self.k, -self.k)] * self.n_dims)
         return float(((recon[slices] - x_test[slices]).norm() / x_test[slices].norm()).item())
 
-    # ── Diagnostics ───────────────────────────────────────────────────────────
+    # Diagnostics
     @pt.no_grad()
     def gram_error(self) -> float:
         """Return the Gram error.
@@ -310,7 +310,7 @@ class LearnableParsevalFilterBank(ConvolutionalDecompositionBase):
         label : str, optional
             Label for the diagnostics (default is "").
         """
-        print(f"\n── Diagnostics {label} {'─'*30}")
+        print(f"\n-- Diagnostics {label} {'-'*30}")
         print(f"   m={self.m} filters, k={self.k}, n_dims={self.n_dims}, in_ch={self.in_ch}")
         print(f"   ||FF^T - I||_F = {self.gram_error():.2e}   (machine precision)")
         print(f"   max mean(q_i >= 1) = {self.zero_mean_error():.2e}   (zero-mean filters)")
@@ -387,11 +387,11 @@ class ParsevalFilterBankND(LearnableParsevalFilterBank):
         """
         super().__init__(k=k, n_dims=n_dims, in_ch=in_ch, m=m, shape_ref=shape_ref)
 
-        # ── Constant filter q_0 (fixed buffer, never a Parameter) ────────────
+        # Constant filter q_0 (fixed buffer, never a Parameter)
         q0 = pt.ones(self.d) / math.sqrt(self.d)
         self.register_buffer('q0', q0)  # shape (d,)
 
-        # ── Orthogonal complement basis V (fixed, computed once) ─────────────
+        # Orthogonal complement basis V (fixed, computed once)
         # V in R^{d x (d-1)}: orthonormal basis for {q_0}^T
         # Strategy: QR of a random matrix whose first column is q0.
         # V = columns 1..d-1 of the resulting Q.
@@ -407,7 +407,7 @@ class ParsevalFilterBankND(LearnableParsevalFilterBank):
         V = Q_full[:, 1:].contiguous()  # d x (d-1)
         self.register_buffer('V', V)
 
-        # ── Learnable unconstrained matrix A in R^{(m-1) x (d-1)} ────────────
+        # Learnable unconstrained matrix A in R^{(m-1) x (d-1)}
         A = pt.empty(self.m - 1, self.d - 1)
         nn.init.orthogonal_(A)
         self.A = nn.Parameter(A)

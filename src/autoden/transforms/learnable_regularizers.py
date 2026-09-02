@@ -271,7 +271,7 @@ class LearnableRegularizerHuber(LearnableRegularizerL1):
         prox_{scale*R}(v) in IMAGE domain.
 
         For stride-k Parseval (T T^T = I):
-            prox_{scale*R}(v) = T · prox_{scale*Phi}(T^T v)
+            prox_{scale*R}(v) = T * prox_{scale*Phi}(T^T v)
 
         i.e. analyse into coefficient domain, apply per-channel Huber prox,
         synthesise back. Exact because T is an isometry.
@@ -414,7 +414,7 @@ def train_denoising_unroll(
             sch.step()
         loss_trn = total_trn / len(trn_dl)
 
-        # ── validate ────────────────────────────────────────────────────────
+        # Validate
         reg.eval()
         total_val = 0.0
         with pt.no_grad():
