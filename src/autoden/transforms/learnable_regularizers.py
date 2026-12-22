@@ -17,12 +17,12 @@ from tqdm.auto import tqdm, trange
 from autoden.algorithms.datasets import AugmentationGaussianNoise, DatasetNumpy, DatasetsList, get_flip_axes, get_flip_dims
 from autoden.transforms.custom_filters import ConvolutionalDecompositionBase
 from autoden.transforms.learnable_filters import LearnableParsevalFilterBank
-from autoden.transforms.variational_solvers import ProxSolver, Regularizer, Solver
+from autoden.transforms.variational_solvers import ProxSolver, LearnableRegularizer, Solver
 
 eps = float(np.finfo(np.float32).eps)
 
 
-class LearnableRegularizerL1(nn.Module, Regularizer):
+class LearnableRegularizerL1(LearnableRegularizer):
     """
     R(x) = sum_i{ lambda_i ||q_i * x||_1 }
 
@@ -37,7 +37,7 @@ class LearnableRegularizerL1(nn.Module, Regularizer):
     fix_dc: bool
     isotropic: bool
 
-    log_lambda: pt.Tensor
+    log_lambdas: nn.Parameter
 
     def __init__(
         self,
@@ -68,12 +68,12 @@ class LearnableRegularizerL1(nn.Module, Regularizer):
             lambda_init = lambda_init.to(kernels.device, dtype=kernels.dtype).view((1, m, *ones_k))
         else:
             raise ValueError("Parameter `init_lambda` should be one of: float | NDArray | pt.Tensor")
-        self.log_lambda = nn.Parameter(lambda_init.log())
+        self.log_lambdas = nn.Parameter(lambda_init.log())
 
     @property
     def lambdas(self) -> pt.Tensor:
         """lambda_i > 0, shape (1, m, 1, 1). DC channel forced to 0 if fix_dc."""
-        lam = self.log_lambda.exp()
+        lam = self.log_lambdas.exp()
         if self.fix_dc:
             mask = pt.ones_like(lam)
             mask[0, 0] = 0.0
@@ -84,11 +84,16 @@ class LearnableRegularizerL1(nn.Module, Regularizer):
         """Return the current parameters as NumPy NDArray."""
         return {"lambdas": self.lambdas.detach().squeeze().cpu().numpy().copy()}
 
-    def trainable_params(self) -> list:
-        """Return only the genuinely trained parameters. This includes the fb.A matrix, if fb is a learnable filterbank."""
-        params = [self.log_lambda]
-        if isinstance(self.fb, LearnableParsevalFilterBank):
-            params += self.fb.trainable_params()
+    def get_regularizer_data(self) -> dict[str, NDArray]:
+        """Return the regularizer frozen data.
+
+        Returns
+        -------
+        dict[str, NDArray]
+            All the regularizer parameters, in NDArray form.
+        """
+        params = self.get_params_vectors()
+        params.update({"filters": self.fb.get_kernels().detach().squeeze().cpu().numpy().copy()})
         return params
 
     # Primal prox
@@ -142,7 +147,7 @@ class LearnableRegularizerL1(nn.Module, Regularizer):
 
     @pt.no_grad()
     def print_params(self, freq_norm: int = 2, sort_by_freq: bool = False):
-        n_p = sum(p.numel() for p in self.trainable_params())
+        n_p = sum(p.numel() for p in self.parameters())
         print(f"\nRegularizer: {self.__class__.__name__} (n. params: {n_p}):")
 
         if isinstance(self.fb, LearnableParsevalFilterBank):
@@ -218,7 +223,7 @@ class LearnableRegularizerHuber(LearnableRegularizerL1):
     fix_dc       : if True, lambda_0 = 0 always (DC channel unpenalized)
     """
 
-    log_delta: pt.Tensor
+    log_deltas: nn.Parameter
     delta_floor: float
 
     def __init__(
@@ -244,22 +249,18 @@ class LearnableRegularizerHuber(LearnableRegularizerL1):
             delta_init = delta_init.to(kernels.device, dtype=kernels.dtype).view((1, m, *ones_k))
         else:
             raise ValueError("Parameter `init_lambda` should be one of: float | NDArray | pt.Tensor")
-        self.log_delta = nn.Parameter(delta_init.log())
+        self.log_deltas = nn.Parameter(delta_init.log())
         self.delta_floor = delta_floor
 
     @property
     def deltas(self) -> pt.Tensor:
         """delta_i > 0, shape (1, m, 1, 1)."""
-        return self.log_delta.exp().clamp(min=self.delta_floor)
+        return self.log_deltas.exp().clamp(min=self.delta_floor)
 
     def get_params_vectors(self) -> dict[str, NDArray]:
         params = super().get_params_vectors()
         params.update({"deltas": self.deltas.detach().squeeze().cpu().numpy().copy()})
         return params
-
-    def trainable_params(self) -> list:
-        """Return only the genuinely trained parameters. This includes the fb.A matrix, if fb is a learnable filterbank."""
-        return super().trainable_params() + [self.log_delta]
 
     # Primal prox
     def primal_prox(self, y: pt.Tensor, scale: float = 1.0) -> pt.Tensor:
@@ -363,7 +364,7 @@ def train_denoising_unroll(
     # , pin_memory=(device == "cuda")
     val_dl = DataLoader(val_dsets_list, batch_size=batch_size, shuffle=False, num_workers=0)
 
-    opt = pt.optim.Adam(reg.trainable_params(), lr=lr)
+    opt = pt.optim.Adam(reg.parameters(), lr=lr)
     if sched_starts > 0:
         sch = pt.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=n_epochs)
     else:
@@ -374,7 +375,7 @@ def train_denoising_unroll(
     history.update({n: [] for n in reg_pars_names})
 
     if verbose:
-        n_p = sum(p.numel() for p in reg.trainable_params())
+        n_p = sum(p.numel() for p in reg.parameters())
         print(f"Denoising-based training ({sigma=:.4f}) for filter bank: k={reg.fb.k}, m={reg.fb.m}, n. params: {n_p}")
         print(
             f"  Filters: {'learning' if isinstance(reg.fb, LearnableParsevalFilterBank) else 'FROZEN'}"

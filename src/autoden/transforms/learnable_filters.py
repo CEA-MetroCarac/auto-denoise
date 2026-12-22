@@ -105,7 +105,10 @@ class LearnableParsevalFilterBank(ConvolutionalDecompositionBase):
         self.shape_ref = shape_ref
 
     @abstractmethod
-    def trainable_params(self) -> list: ...
+    def get_trainable_params(self) -> dict[str, nn.Parameter]: ...
+
+    @abstractmethod
+    def set_trainable_params(self, params: dict[str, nn.Parameter]) -> None: ...
 
     @abstractmethod
     def get_F(self) -> pt.Tensor: ...
@@ -412,8 +415,11 @@ class ParsevalFilterBankND(LearnableParsevalFilterBank):
         nn.init.orthogonal_(A)
         self.A = nn.Parameter(A)
 
-    def trainable_params(self) -> list:
-        return [self.A]
+    def get_trainable_params(self) -> dict[str, nn.Parameter]:
+        return {"A": self.A}
+
+    def set_trainable_params(self, params: dict[str, nn.Parameter]) -> None:
+        self.A = params["A"]
 
     def get_F(self) -> pt.Tensor:
         """Return F in R^{m x d} with FF^T = I_m and F[0] = q_0.
@@ -516,7 +522,7 @@ def train_sparsity(
     dl_val = DataLoader(dsets_list_val, batch_size=batch_size)
 
     if verbose:
-        n_p = sum(p.numel() for p in fb.trainable_params())
+        n_p = sum(p.numel() for _, p in fb.get_trainable_params().items())
         print(f"Sparsity-based training, {n_epochs=}, ({batch_size=}), k={fb.k}, m={fb.m}, n. params: {n_p}")
 
     history = dict(loss_trn=np.zeros(n_epochs), sparsity_trn=np.zeros(n_epochs), sparsity_val=np.zeros(n_epochs))

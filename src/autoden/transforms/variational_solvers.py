@@ -3,6 +3,7 @@ Variational algorithms for solving denoising problems.
 """
 
 from abc import ABC, abstractmethod
+from copy import deepcopy
 
 import torch as pt
 
@@ -11,10 +12,21 @@ from autoden.transforms.custom_filters import ConvolutionalDecompositionBase
 State = dict[str, pt.Tensor]
 
 
-class Regularizer(ABC):
+class LearnableRegularizer(pt.nn.Module, ABC):
     """Base regularizer class."""
 
     fb: ConvolutionalDecompositionBase
+
+    def set_parameters(self, new_params: list[pt.nn.Parameter]) -> None:
+        for (name, _), param in zip(self.named_parameters(), new_params):
+            # Split the name into parts (e.g., "0.weight" -> ["0", "weight"])
+            parts = name.split('.')
+            module = self
+            # Traverse the module hierarchy
+            for part in parts[:-1]:
+                module = getattr(module, part)
+            # Set the final attribute (e.g., "weight")
+            setattr(module, parts[-1], param if isinstance(param, pt.nn.Parameter) else pt.nn.Parameter(param))
 
     @abstractmethod
     def primal_prox(self, y: pt.Tensor, scale: float = 1.0) -> pt.Tensor:
@@ -64,6 +76,11 @@ class Solver(ABC):
     currently active tensors (with or without grad depending on training phase).
     """
 
+    iterations: int
+
+    def __init__(self) -> None:
+        self.iterations = 1
+
     @property
     @abstractmethod
     def name(self) -> str: ...
@@ -73,24 +90,27 @@ class Solver(ABC):
     def info(self) -> str: ...
 
     @abstractmethod
-    def step(self, state: State, y: pt.Tensor, reg: Regularizer) -> State: ...
+    def step(self, state: State, y: pt.Tensor, reg: LearnableRegularizer) -> State: ...
 
     @abstractmethod
-    def init_state(self, y: pt.Tensor, reg: Regularizer) -> State: ...
+    def init_state(self, y: pt.Tensor, reg: LearnableRegularizer) -> State: ...
 
     @abstractmethod
     def state_to_image(self, state: State) -> pt.Tensor: ...
 
     @abstractmethod
-    def process(self, y: pt.Tensor, reg: Regularizer) -> pt.Tensor: ...
+    def process(self, y: pt.Tensor, reg: LearnableRegularizer) -> pt.Tensor: ...
 
-    def to_fixed_point(self, y: pt.Tensor, reg: Regularizer, max_iterations: int = 100, tol: float = 1e-6) -> State:
+    def to_fixed_point(self, y: pt.Tensor, reg: LearnableRegularizer, max_iterations: int = 100, tol: float = 1e-6) -> State:
         """Run to approximate fixed point (no gradient tracking)."""
         # Detach all params for the forward pass
-        state = self.init_state(y.detach(), reg)
+        reg_detached = deepcopy(reg)
+        for p in reg_detached.parameters():
+            p.detach_()
+        state = self.init_state(y.detach(), reg_detached)
         with pt.no_grad():
             for ii in range(max_iterations):
-                state_new = self.step(state, y.detach(), reg)
+                state_new = self.step(state, y.detach(), reg_detached)
                 x_new = self.state_to_image(state_new)
                 x_old = self.state_to_image(state)
                 if (x_new - x_old).norm() < tol * (1.0 + x_old.norm()):
@@ -134,17 +154,17 @@ class ProxSolver(Solver):
     def info(self) -> str:
         return self.name
 
-    def init_state(self, y: pt.Tensor, reg: Regularizer) -> dict[str, pt.Tensor]:
+    def init_state(self, y: pt.Tensor, reg: LearnableRegularizer) -> dict[str, pt.Tensor]:
         return {'x': y.clone()}
 
     def state_to_image(self, state: State) -> pt.Tensor:
         return state['x']
 
-    def process(self, y: pt.Tensor, reg: Regularizer) -> pt.Tensor:
+    def process(self, y: pt.Tensor, reg: LearnableRegularizer) -> pt.Tensor:
         state = self.init_state(y, reg)
         return self.step(state, y, reg)["x"]
 
-    def step(self, state: State, y: pt.Tensor, reg: Regularizer) -> dict[str, pt.Tensor]:
+    def step(self, state: State, y: pt.Tensor, reg: LearnableRegularizer) -> dict[str, pt.Tensor]:
         x = state['x']
 
         x_new = reg.prox(x, 1.0)
@@ -184,20 +204,21 @@ class PDHGSolver(Solver):
     def info(self) -> str:
         return self.name + f"(it={self.iterations})"
 
-    def init_state(self, y: pt.Tensor, reg: Regularizer) -> dict[str, pt.Tensor]:
-        p = pt.zeros_like(reg.fb.analyze(y), device=y.device)
+    def init_state(self, y: pt.Tensor, reg: LearnableRegularizer) -> dict[str, pt.Tensor]:
+        with pt.no_grad():
+            p = pt.zeros_like(reg.fb.analyze(y), device=y.device)
         return {'x': y.clone(), 'p': p, 'xbar': y.clone()}
 
     def state_to_image(self, state: State) -> pt.Tensor:
         return state['x']
 
-    def process(self, y: pt.Tensor, reg: Regularizer) -> pt.Tensor:
+    def process(self, y: pt.Tensor, reg: LearnableRegularizer) -> pt.Tensor:
         state = self.init_state(y, reg)
         for ii in range(self.iterations):
             state = self.step(state, y, reg)
         return state["x"]
 
-    def step(self, state: State, y: pt.Tensor, reg: Regularizer) -> dict[str, pt.Tensor]:
+    def step(self, state: State, y: pt.Tensor, reg: LearnableRegularizer) -> dict[str, pt.Tensor]:
         x, p, xbar = state['x'], state['p'], state['xbar']
 
         # We're using normalized operators, so m_ = 1.0
@@ -255,20 +276,20 @@ class FISTASolver(Solver):
     def info(self) -> str:
         return self.name + f"(it={self.iterations})"
 
-    def init_state(self, y: pt.Tensor, reg: Regularizer) -> dict[str, pt.Tensor]:
+    def init_state(self, y: pt.Tensor, reg: LearnableRegularizer) -> dict[str, pt.Tensor]:
         t0 = pt.ones((), device=y.device, dtype=y.dtype)
         return {'x': y.clone(), 'z': y.clone(), 't': t0}
 
     def state_to_image(self, state: State) -> pt.Tensor:
         return state['x']
 
-    def process(self, y: pt.Tensor, reg: Regularizer) -> pt.Tensor:
+    def process(self, y: pt.Tensor, reg: LearnableRegularizer) -> pt.Tensor:
         state = self.init_state(y, reg)
         for ii in range(self.iterations):
             state = self.step(state, y, reg)
         return state["x"]
 
-    def step(self, state: State, y: pt.Tensor, reg: Regularizer) -> dict[str, pt.Tensor]:
+    def step(self, state: State, y: pt.Tensor, reg: LearnableRegularizer) -> dict[str, pt.Tensor]:
         x, z, t = state['x'], state['z'], state['t']
 
         step_size = 1.0 / self.lip_const
